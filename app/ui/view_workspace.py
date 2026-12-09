@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox
 
 from ..downloader import clone_url, parse_repo_reference
 from ..gitengine import looks_like_proxy_failure
-from .. import logger
+from .. import apipush, logger
 from . import theme as T
 from .components import (Card, DataTable, FlatButton, ScrollFrame, TextBox, Badge)
 
@@ -99,6 +99,9 @@ class WorkspacePage(tk.Frame):
         self.push_button = FlatButton(action_row, "推送", kind="secondary", padx=12, pady=5,
                                       font=T.FONT_SMALL, command=self._push)
         self.push_button.pack(side="left", padx=(8, 0))
+        self.api_button = FlatButton(action_row, "API 上传", kind="ghost", padx=10, pady=5,
+                                     font=T.FONT_SMALL, command=self._api_push)
+        self.api_button.pack(side="left", padx=(8, 0))
         FlatButton(action_row, "刷新状态", kind="ghost", padx=10, pady=5, font=T.FONT_SMALL,
                    command=self.refresh).pack(side="right")
 
@@ -201,7 +204,7 @@ class WorkspacePage(tk.Frame):
 
     def _set_busy(self, busy):
         self._busy = busy
-        for button in (self.init_button, self.pull_button, self.push_button,
+        for button in (self.init_button, self.pull_button, self.push_button, self.api_button,
                        self.commit_button, self.commit_push_button):
             button.set_enabled(not busy)
 
@@ -305,7 +308,7 @@ class WorkspacePage(tk.Frame):
         elif ahead or behind:
             self.info_sync.configure(text="领先 {} 个提交 · 落后 {} 个提交".format(ahead, behind))
         else:
-            self.info_sync.configure(text="与远程一致或未建立跟踪")
+            self.info_sync.configure(text="与远程一致（无待推送提交）")
 
         changes = state.get("changes", [])
         self.changes = changes
@@ -394,13 +397,21 @@ class WorkspacePage(tk.Frame):
                     "如需代理，请在设置中心填写可用的代理地址后重试。")
         if "could not resolve host" in lower:
             return "无法解析 github.com，请检查网络连接或代理设置。"
+        if "no tracking information" in lower:
+            return ("当前分支还没有关联远程分支，直接点「推送」会自动建立关联；"
+                    "需要同步远程改动时再点「拉取远程」。")
+        if "couldn't find remote ref" in lower or "could not find remote ref" in lower:
+            return "远程还没有这个分支（仓库可能是空的），不需要拉取，直接点「推送」即可。"
+        if "unrelated histories" in lower:
+            return ("本地与远程是两段独立的历史（常见于先通过网页/API 上传过内容）。"
+                    "可在项目目录执行 git fetch origin 后 git reset --soft origin/main 对齐。")
         if "authentication failed" in lower or "permission denied" in lower or "error: 403" in lower:
             return "认证失败：请重新登录，并确认令牌具备 repo 权限。"
         if "non-fast-forward" in lower or "rejected" in lower:
             return "远程已有新提交，请先点击「拉取远程」再推送。"
         return text[:200] or "未知错误"
 
-    def _run_git(self, title, args, auth=False, refresh=True):
+    def _run_git(self, title, args, auth=False, refresh=True, after=None, on_fail=None):
         if not self._current_path():
             return
         if not self.app.git.available:
@@ -424,12 +435,22 @@ class WorkspacePage(tk.Frame):
             if result.ok:
                 self.app.toast.show("{} 完成".format(title), "success")
                 self.app.set_status("{} 完成".format(title), "ok")
+                if after:
+                    try:
+                        after()
+                    except Exception as exc:
+                        logger.error("操作后处理失败", exc)
             else:
                 logger.warn("{} 失败：{}".format(title, (result.text or "").strip()[:500]))
                 self.app.toast.show("{} 失败：{}".format(title, self._friendly_git_error(result)),
                                     "error")
                 self.app.set_status("{} 失败".format(title), "error")
                 self.output.append("提示：可在左侧「网络诊断」点击「开始检测」查看具体原因")
+                if on_fail:
+                    try:
+                        on_fail(result)
+                    except Exception as exc:
+                        logger.error("失败后处理异常", exc)
             if refresh:
                 self.refresh()
 
@@ -478,7 +499,20 @@ class WorkspacePage(tk.Frame):
             self.app.toast.show("关联失败：{}".format(result.text), "error")
 
     def _pull(self):
-        self._run_git("拉取远程", ["pull", "--no-rebase", "--progress"], auth=True)
+        if not self._current_path():
+            return
+        branch = self.app.git.current_branch(self.path) if self.path else ""
+        args = ["pull", "--no-rebase", "--progress"]
+        if branch:
+            args += ["origin", branch]
+        has_upstream = self.app.git.has_upstream(self.path)
+
+        def after():
+            if branch:
+                self.app.git.set_upstream(self.path, branch)
+
+        self._run_git("拉取远程", args, auth=True,
+                      after=after if branch and not has_upstream else None)
 
     def _push(self):
         if not self.app.is_authenticated:
@@ -500,7 +534,123 @@ class WorkspacePage(tk.Frame):
             )
             if not confirmed:
                 return
-        self._run_git("推送", ["push", "-u", "origin", branch] if branch else ["push"], auth=True)
+        self._run_git("推送", ["push", "-u", "origin", branch] if branch else ["push"], auth=True,
+                      on_fail=self._offer_api_push)
+
+    # ------------------------------------------------------------------ API 上传
+    @staticmethod
+    def _looks_like_network_error(text):
+        value = (text or "").lower()
+        return any(hint in value for hint in (
+            "unable to access", "could not resolve host", "connection was reset",
+            "timed out", "failed to connect", "tunnel connection failed",
+            "proxy connect aborted", "couldn't connect to server", "early eof",
+        ))
+
+    def _offer_api_push(self, result):
+        if not self._looks_like_network_error(result.text):
+            return
+        if not messagebox.askyesno(
+                "改用 API 上传",
+                "git 无法连接 github.com（网络或代理问题），但 GitHub 接口可能仍然可用。\n\n"
+                "是否改用 GitHub API 直接上传当前提交？\n"
+                "上传后远端就有内容了（本地多条提交会合并成远端一个提交）。",
+                parent=self.app):
+            return
+        self._api_push(confirm=False)
+
+    def _api_push(self, confirm=True):
+        if not self.app.is_authenticated:
+            self.app.toast.show("API 上传需要先登录 GitHub", "warn")
+            self.app.show_page("login")
+            return
+        if not self._current_path() or self._busy:
+            return
+        remote = self.app.git.remote_url(self.path)
+        try:
+            owner, name = parse_repo_reference(remote or "")
+        except ValueError:
+            self.app.toast.show("请先在「目标仓库」填写 owner/repo 并保存关联", "warn")
+            return
+        branch = self.app.git.current_branch(self.path) or "main"
+        message = (self.message_box.get_text().strip()
+                   or apipush.last_commit_message(self.path)
+                   or "通过 RepoMate 上传")
+        login = (self.app.user or {}).get("login") or "repomate"
+        author = {
+            "name": self.app.git.config_value(self.path, "user.name") or login,
+            "email": (self.app.git.config_value(self.path, "user.email")
+                      or "{}@users.noreply.github.com".format(login)),
+        }
+        if confirm and not messagebox.askyesno(
+                "通过 API 上传",
+                "将通过 GitHub 接口上传当前提交内容到：\n{}/{}\n分支：{}\n\n"
+                "适合 git 连不上 github.com 的网络；本地多条提交会合并成远端一个提交。\n\n继续吗？"
+                .format(owner, name, branch),
+                parent=self.app):
+            return
+        self._set_busy(True)
+        self.app.set_status("正在通过 API 上传…", "busy")
+        self.output.append("$ API 上传 {}/{}（分支 {}）".format(owner, name, branch))
+        client = self.app.client
+        path = self.path
+
+        def progress(line):
+            self.app.post(self.output.append, line)
+
+        def work():
+            return apipush.upload_head(client, owner, name, branch, path, message, author,
+                                       on_progress=progress)
+
+        self.app.run_task(work, done=lambda r: self._api_done(r, branch),
+                          error=self._api_error, busy="正在通过 API 上传…")
+
+    def _api_done(self, result, branch):
+        self._set_busy(False)
+        if result.get("changed"):
+            self.output.append("上传完成：{} 个新文件，提交 {}".format(
+                result["uploaded"], result["commit"][:8]))
+            self.app.toast.show("已通过 API 上传，提交 {}".format(result["commit"][:8]), "success")
+            self.app.set_status("已通过 API 上传", "ok")
+            self._align_after_api(branch)
+        else:
+            self.output.append("远端内容与本地一致，无需上传")
+            self.app.toast.show("远端已是最新，无需上传", "info")
+            self.app.set_status("远端已是最新", "ok")
+        self.refresh()
+
+    def _api_error(self, exc):
+        self._set_busy(False)
+        logger.error("API 上传失败", exc if isinstance(exc, Exception) else None)
+        self.app.toast.show("API 上传失败：{}".format(exc), "error")
+        self.app.set_status("API 上传失败", "error")
+        self.output.append("API 上传失败：{}".format(exc))
+
+    def _align_after_api(self, branch):
+        git = self.app.git
+        path = self.path
+
+        def work():
+            fetched = git.run(["fetch", "origin", branch], cwd=path, timeout=60, quiet=True)
+            if not fetched.ok:
+                return False
+            git.run(["reset", "--soft", "origin/{}".format(branch)], cwd=path, timeout=30,
+                    quiet=True)
+            git.set_upstream(path, branch)
+            return True
+
+        def done(ok):
+            if ok:
+                self.output.append("本地分支已对齐到 origin/{}".format(branch))
+            else:
+                self.output.append("提示：网络恢复后点「拉取远程」即可让本地与远端对齐")
+            self.refresh()
+
+        def failed(exc):
+            logger.warn("API 上传后对齐失败：{}".format(exc))
+            self.output.append("提示：网络恢复后点「拉取远程」即可让本地与远端对齐")
+
+        self.app.run_task(work, done=done, error=failed)
 
     def _commit(self, and_push):
         if not self._current_path():

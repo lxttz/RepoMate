@@ -50,6 +50,7 @@
 - 提交说明输入、`git add -A` 可选、提交后可自动推送。
 - 本地历史：查看最近 40 条提交，支持「回退到此提交」（自动创建 `backup-时间戳` 分支保护原有 HEAD）与「撤销提交」（`revert`，安全地生成反向提交）。
 - 所有 git 输出实时显示在「操作输出」面板，便于排查。
+- **API 上传**：只走 `api.github.com`，把当前提交的内容直接写成远端提交，完全绕开 git 的 `github.com` 通道；适合公司网络/DNS 污染导致 `git push` 连不上、但接口能通的机器。推送失败且判定为网络问题时，会弹窗询问是否自动改用 API 上传。
 
 **下载中心**
 - 地址支持 `https://github.com/owner/repo`、`git@github.com:owner/repo.git`、`owner/repo`。
@@ -96,6 +97,7 @@ github/
     ├── browserlogin.py      # 浏览器 OAuth 登录（复用 Git 凭据管理器 GCM）
     ├── gitengine.py         # git 命令行封装（隐藏窗口、UTF-8、令牌临时注入）
     ├── netcheck.py          # 网络诊断（DNS/端口/HTTPS/代理/git 通道）
+    ├── apipush.py           # 通过 GitHub API 上传提交（git 网络不通时的兜底）
     ├── downloader.py        # 地址解析、ZIP 下载解压、克隆
     └── ui/
         ├── theme.py         # 配色与 ttk 样式
@@ -205,6 +207,9 @@ A：说明当前网络到 github.com 不通，推送一定失败。先启动代�
 
 **Q：清掉 Git 代理后仍然推送失败？**
 A：Git 不读取 Windows 系统代理设置，必须显式配置。要么在代理软件里开启 TUN/全局模式，要么在本程序「设置中心 → 网络与代理」填写代理地址（本程序会用 `-c http.proxy=...` 直接传给 git）。
+
+**Q：网络怎么都连不上 github.com，还能上传吗？**
+A：可以。在「本地提交」页点「API 上传」（或推送失败后按提示改用），程序会通过 `api.github.com` 把当前提交的所有文件逐个比对后直接写成远端提交，不依赖 git 传输。上传完成后会把本地分支对齐到远端；网络恢复后点「拉取远程」即可继续用普通推送。
 
 **Q：推送时报 `Failed to connect to 127.0.0.1 port ...`？**
 A：本机 Git 全局配置里残留了失效代理。打开「设置中心 → 网络与代理」，点「清除 Git 代理」后重新推送即可；程序遇到这类失败时也会自动直连重试一次。

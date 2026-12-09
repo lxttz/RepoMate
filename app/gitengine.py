@@ -336,6 +336,10 @@ class GitEngine:
                           cwd=path, timeout=30, quiet=True)
         return result.ok and bool(result.out.strip())
 
+    def set_upstream(self, path: str, branch: str) -> None:
+        self.run(["branch", "--set-upstream-to=origin/{}".format(branch), branch],
+                 cwd=path, timeout=30, quiet=True)
+
     def set_local_identity(self, path: str, name: str, email: str) -> None:
         """当前仓库缺少 user.name/user.email 时写入本地配置，避免首次提交失败。"""
         if name:
