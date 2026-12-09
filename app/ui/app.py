@@ -23,7 +23,11 @@ class NavItem(tk.Frame):
         self.key = key
         self.command = command
         self.active = False
+<<<<<<< HEAD
         self._hover = False
+=======
+        self._flash_timers = []
+>>>>>>> 66c4077 (左侧功能去修改)
         self.bar = tk.Frame(self, bg=T.DEEP, width=3)
         self.bar.pack(side="left", fill="y")
         self.row = tk.Frame(self, bg=T.DEEP)
@@ -34,11 +38,19 @@ class NavItem(tk.Frame):
         self.label = tk.Label(self.row, text=label, bg=T.DEEP, fg=T.MUTED, font=T.FONT_BODY,
                               anchor="w")
         self.label.pack(side="left", padx=(9, 0))
+<<<<<<< HEAD
         self._draw(icon, T.MUTED)
         for widget in (self, self.row, self.label, self.icon):
             widget.bind("<Button-1>", self._click)
             widget.bind("<Enter>", self._enter)
             widget.bind("<Leave>", self._leave)
+=======
+        self.flash_line = tk.Frame(self.row, bg=T.DEEP, height=2)
+        self.flash_line.place(relx=0, rely=1, relwidth=1, height=2)
+        self._draw(icon, T.MUTED)
+        for widget in (self, self.row, self.label, self.icon):
+            widget.bind("<Button-1>", self._click)
+>>>>>>> 66c4077 (左侧功能去修改)
         self.configure(height=38)
 
     def _draw(self, kind, color):
@@ -77,6 +89,7 @@ class NavItem(tk.Frame):
             self.icon.create_oval(3, 2, 15, 14, outline=color, width=1)
             self.icon.create_arc(5, 10, 13, 20, start=0, extent=180, style="arc", outline=color)
 
+<<<<<<< HEAD
     def _paint(self, bg, fg):
         for widget in (self, self.row, self.label, self.icon):
             widget.configure(bg=bg)
@@ -103,6 +116,40 @@ class NavItem(tk.Frame):
             self._paint(T.DEEP, T.MUTED)
 
     def _click(self, _event=None):
+=======
+    def set_active(self, active: bool):
+        self.active = active
+
+    def _set_click_style(self, bar_color, icon_color, line_color):
+        self.bar.configure(bg=bar_color)
+        for item_id in self.icon.find("all"):
+            for option in ("fill", "outline"):
+                try:
+                    self.icon.itemconfigure(item_id, **{option: icon_color})
+                except tk.TclError:
+                    pass
+        self.flash_line.configure(bg=line_color)
+
+    def _reset_click_style(self):
+        self._flash_timers.clear()
+        self._set_click_style(T.DEEP, T.MUTED, T.DEEP)
+
+    def _flash(self):
+        for timer in self._flash_timers:
+            try:
+                self.after_cancel(timer)
+            except tk.TclError:
+                pass
+        self._flash_timers.clear()
+        self._set_click_style(T.GREEN, T.TEXT, T.GREEN)
+        self._flash_timers.append(
+            self.after(140, lambda: self._set_click_style(T.GREEN_DARK, T.TEXT_DIM,
+                                                          T.GREEN_DARK)))
+        self._flash_timers.append(self.after(320, self._reset_click_style))
+
+    def _click(self, _event=None):
+        self._flash()
+>>>>>>> 66c4077 (左侧功能去修改)
         self.command(self.key)
 
 
